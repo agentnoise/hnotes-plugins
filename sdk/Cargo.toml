@@ -1,0 +1,15 @@
+# Standalone, like the plugins that use it: not part of the hnotes-backend
+# build.
+[workspace]
+
+[package]
+name = "hnotes-plugin"
+version = "1.5.0"
+edition = "2021"
+description = "Write hnotes plugins in Rust: host interface v1 without pointers or buffers."
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

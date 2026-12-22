@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hnotes plugins</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+  h1 { font-size: 1.5rem; }
+  .plugin { border-top: 1px solid #d0d7de; padding: 0.75rem 0; }
+  .meta { color: #57606a; font-size: 0.85rem; }
+  code { font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<h1>hnotes plugins</h1>
+<p>The signed plugin index for hnotes: <a href="registry.json">registry.json</a> and <a href="registry.json.sig">its signature</a>. Install plugins from hnotes in Settings → Plugins → Store. Source and submissions: <a href="https://github.com/agentnoise/hnotes-plugins">agentnoise/hnotes-plugins</a>.</p>
+<div id="list"></div>
+<script>
+fetch('registry.json').then((r) => r.json()).then((reg) => {
+  const list = document.getElementById('list');
+  for (const p of reg.plugins) {
+    const div = document.createElement('div');
+    div.className = 'plugin';
+    const h = document.createElement('strong');
+    h.textContent = `${p.name} ${p.latest}`;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = [p.author, p.category, (p.permissions || []).join(', ') || 'no permissions'].filter(Boolean).join(' · ');
+    const desc = document.createElement('div');
+    desc.textContent = p.description || '';
+    div.append(h, meta, desc);
+    list.append(div);
+  }
+});
+</script>
+</body>
+</html>

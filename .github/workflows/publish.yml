@@ -1,0 +1,133 @@
+# Publishes merged plugins. The build job has no secrets; only the publish
+# job, in the `registry` environment, can read the signing key.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  REGISTRY_URL: https://agentnoise.github.io/hnotes-plugins/registry.json
+  HNOTES_IMAGE: ghcr.io/agentnoise/hnotes-backend:latest
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.changed.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and verify the published index
+        run: |
+          if curl -fsSL "$REGISTRY_URL" -o previous.json; then
+            curl -fsSL "$REGISTRY_URL.sig" -o previous.json.sig
+            python3 tools/registry.py verify previous.json --public-key registry-public-key.txt
+          else
+            echo '{"schema":1,"plugins":[]}' > previous.json
+          fi
+
+      - name: Versions not published yet
+        id: changed
+        run: |
+          dirs=$(python3 tools/registry.py changed --previous previous.json | xargs)
+          echo "dirs=$dirs" >> "$GITHUB_OUTPUT"
+          echo "count=$(echo $dirs | wc -w)" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Rust toolchain
+        if: steps.changed.outputs.count != '0'
+        run: rustup toolchain install
+
+      - name: Validate, build and check
+        if: steps.changed.outputs.count != '0'
+        run: |
+          python3 tools/registry.py validate --previous previous.json ${{ steps.changed.outputs.dirs }}
+          for d in ${{ steps.changed.outputs.dirs }}; do
+            python3 tools/registry.py build "$d" --out dist
+          done
+          docker pull -q "$HNOTES_IMAGE"
+          mkdir -p dist/reports
+          for z in dist/*.zip; do
+            name=$(basename "$z" .zip); id=${name%-*}
+            docker run --rm -v "$PWD/dist:/dist:ro" "$HNOTES_IMAGE" hnotes-backend check-plugin "/dist/$name.zip" --json > "dist/reports/$id.json"
+          done
+          python3 tools/registry.py validate --reports dist/reports ${{ steps.changed.outputs.dirs }}
+          cp previous.json dist/
+
+      - uses: actions/upload-artifact@v4
+        if: steps.changed.outputs.count != '0'
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    if: needs.build.outputs.count != '0'
+    runs-on: ubuntu-latest
+    environment: registry
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Attach each zip to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for e in dist/*.json; do
+            [ "$(basename "$e")" = previous.json ] && continue
+            read -r id version file sha < <(python3 -c "import json,sys;e=json.load(open(sys.argv[1]));print(e['id'],e['version'],e['file'],e['sha256'])" "$e")
+            tag="$id-v$version"
+            if gh release view "$tag" > /dev/null 2>&1; then
+              # Left by a run that failed before the index was published:
+              # this version isn't in the index yet, so it can be replaced.
+              gh release upload "$tag" "dist/$file" --clobber
+            else
+              gh release create "$tag" "dist/$file" --title "$id $version" --notes "sha256: $sha"
+            fi
+          done
+
+      - name: Build and sign the index
+        env:
+          SIGNING_KEY: ${{ secrets.REGISTRY_SIGNING_KEY }}
+        run: |
+          mkdir -p site
+          python3 tools/registry.py index --previous dist/previous.json --built dist \
+            --download-base "https://github.com/${{ github.repository }}/releases/download/" \
+            --url-pattern '{base}{id}-v{version}/{file}' --out site/registry.json
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          python3 tools/registry.py sign site/registry.json --key "$RUNNER_TEMP/key.pem"
+          rm -f "$RUNNER_TEMP/key.pem"
+          python3 tools/registry.py verify site/registry.json --public-key registry-public-key.txt
+          cp tools/site-index.html site/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: deployment
+        uses: actions/deploy-pages@v4

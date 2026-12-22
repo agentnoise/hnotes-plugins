@@ -1,0 +1,21 @@
+{
+  "id": "cutlist",
+  "name": "Cut list",
+  "version": "1.0.0",
+  "description": "A cutlist code block: list the parts you need and the stock you have, and get a cutting layout for sheets and boards, with offcuts and waste.",
+  "permissions": [],
+  "server": { "wasm": "server/index.wasm", "interface": 1, "endpoints": ["render", "insert"] },
+  "client": {
+    "slash_commands": [
+      { "id": "insert-cutlist", "label": "Insert cut list", "description": "A cutlist block with an example to edit", "icon": "🪚", "endpoint": "insert" }
+    ],
+    "commands": [
+      { "id": "insert-cutlist", "title": "Insert cut list", "endpoint": "insert" }
+    ],
+    "fences": [{ "language": "cutlist", "endpoint": "render" }]
+  },
+  "settings": [
+    { "key": "default_units", "label": "Default units", "type": "select", "options": ["in", "mm"], "required": true, "default": "in" },
+    { "key": "default_kerf", "label": "Default kerf (blank: 1/8 in or 3 mm; e.g. 1/8in, 2.5mm)", "type": "string" }
+  ]
+}

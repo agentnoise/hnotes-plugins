@@ -1,0 +1,1 @@
+(not set yet: run 'python3 tools/registry.py public-key --key registry-key.pem > registry-public-key.txt')

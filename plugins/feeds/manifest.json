@@ -1,0 +1,28 @@
+{
+  "id": "feeds",
+  "name": "Feeds → Sources",
+  "version": "1.0.0",
+  "description": "Reads RSS and Atom feeds every 30 minutes and adds new items to your Sources database as things to read.",
+  "permissions": ["http_fetch", "read_databases", "write_databases", "plugin_storage"],
+  "server": {
+    "wasm": "server/index.wasm",
+    "interface": 1,
+    "endpoints": ["check"],
+    "schedule": { "every_seconds": 1800, "endpoint": "check" }
+  },
+  "client": {
+    "commands": [{ "id": "check-now", "title": "Feeds: check now", "endpoint": "check" }]
+  },
+  "settings": [
+    { "key": "feeds", "label": "Feeds", "type": "list", "fields": [
+        { "key": "name", "label": "Name", "type": "string", "required": true },
+        { "key": "url", "label": "Feed URL", "type": "string", "required": true },
+        { "key": "type", "label": "Type (empty = default)", "type": "select",
+          "options": ["Book", "Article", "Video", "Course", "Paper", "Podcast"] }
+    ] },
+    { "key": "db_path", "label": "Sources database", "type": "string", "default": "Learning/sources.hnotesdb" },
+    { "key": "default_type", "label": "Default type", "type": "select",
+      "options": ["Book", "Article", "Video", "Course", "Paper", "Podcast"], "default": "Article" },
+    { "key": "first_run_items", "label": "Items to add on a feed's first check (0 = none)", "type": "number", "default": 5 }
+  ]
+}

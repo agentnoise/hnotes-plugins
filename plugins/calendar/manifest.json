@@ -1,0 +1,27 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "version": "1.0.0",
+  "description": "Shows a day's events from calendar subscription links (Google, iCloud, Nextcloud, Outlook: any iCal/ICS address) in a calendar code block, and inserts them into a note as a list.",
+  "permissions": ["http_fetch", "plugin_storage"],
+  "server": { "wasm": "server/index.wasm", "interface": 1, "endpoints": ["render", "insert"] },
+  "client": {
+    "fences": [{ "language": "calendar", "endpoint": "render" }],
+    "slash_commands": [
+      { "id": "insert-events", "label": "Insert today's events", "description": "Insert this note's day's events (or today's) as a list", "icon": "📅", "endpoint": "insert" }
+    ],
+    "commands": [
+      { "id": "insert-events", "title": "Calendar: Insert today's events", "endpoint": "insert" }
+    ]
+  },
+  "settings": [
+    { "key": "calendars", "label": "Calendars", "type": "list", "fields": [
+        { "key": "name", "label": "Name", "type": "string", "required": true },
+        { "key": "url", "label": "Subscription link (iCal/ICS address)", "type": "string", "required": true, "secret": true },
+        { "key": "color", "label": "Colour (e.g. #3b82f6)", "type": "string" }
+    ] },
+    { "key": "timezone", "label": "Time zone (IANA name, e.g. America/Chicago)", "type": "string", "default": "UTC" },
+    { "key": "time_format", "label": "Time format", "type": "select", "options": ["24h", "12h"], "default": "24h" },
+    { "key": "refresh_minutes", "label": "Reuse a download for (minutes)", "type": "number", "default": 15 }
+  ]
+}

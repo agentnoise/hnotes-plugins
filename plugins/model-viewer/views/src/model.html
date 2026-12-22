@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D model</title>
+<style>
+  :root {
+    --mv-bg: transparent;
+    --mv-text: var(--color-text-primary, #1f2328);
+    --mv-muted: var(--color-text-secondary, #6e7781);
+    --mv-border: var(--color-border-primary, rgba(127, 127, 127, 0.35));
+    --mv-danger: var(--color-danger, #cf222e);
+    --mv-warning: var(--color-warning, #9a6700);
+  }
+  html, body { margin: 0; padding: 0; background: var(--mv-bg); color: var(--mv-text); font: 13px/1.4 var(--font-sans, system-ui, sans-serif); }
+  .wrap { border: 1px solid var(--mv-border); border-radius: 8px; overflow: hidden; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--mv-border); }
+  #path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #stats { color: var(--mv-muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
+  button { font: inherit; font-size: 12px; color: var(--mv-text); background: transparent; border: 1px solid var(--mv-border); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+  button:hover { border-color: var(--mv-muted); }
+  #view { position: relative; height: 360px; }
+  #view.failed { height: auto !important; min-height: 64px; }
+  #view.failed #error { position: static; padding: 20px 12px; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
+  canvas:active { cursor: grabbing; }
+  #status, #error, #hint { position: absolute; left: 0; right: 0; text-align: center; padding: 12px; }
+  #status { top: 40%; color: var(--mv-muted); }
+  #error { top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; color: var(--mv-danger); white-space: pre-wrap; }
+  #reset[hidden], #error[hidden], #status[hidden], #hint[hidden], #warn[hidden], canvas[hidden] { display: none; }
+  #hint { bottom: 0; padding: 6px; font-size: 12px; color: var(--mv-muted); pointer-events: none; }
+  /* A file's page (opened from the file tree): fill the frame. */
+  html.file-view, html.file-view body { height: 100%; }
+  html.file-view .wrap { height: 100%; display: flex; flex-direction: column; border: none; border-radius: 0; }
+  html.file-view #view { flex: 1; min-height: 0; height: auto; }
+  html.file-view #path { display: none; }
+  #warn { padding: 4px 8px; font-size: 12px; color: var(--mv-warning); border-top: 1px solid var(--mv-border); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <span id="path"></span>
+    <span id="stats"></span>
+    <button id="reset" type="button" title="Back to the starting view (or double-click the model)">Reset</button>
+  </div>
+  <div id="view">
+    <canvas id="canvas" hidden tabindex="0" aria-label="3D model: drag to turn, right-drag or shift-drag to pan, wheel or pinch to zoom"></canvas>
+    <div id="status">Loading…</div>
+    <div id="error" hidden></div>
+    <div id="hint" hidden>Click the model first, then the wheel zooms</div>
+  </div>
+  <div id="warn" hidden></div>
+</div>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+# Checks a plugin submission. Runs on every pull request with a read-only
+# token and no secrets (pull requests from forks included): it builds the
+# submitted source, which is untrusted until reviewed.
+name: Check submission
+
+on:
+  pull_request:
+    paths: ["plugins/**", "sdk/**", "tools/**", "rust-toolchain.toml"]
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY_URL: https://agentnoise.github.io/hnotes-plugins/registry.json
+  HNOTES_IMAGE: ghcr.io/agentnoise/hnotes-backend:latest
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the plugins this pull request touches
+        id: changed
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          files=$(git diff --name-only "$base"...HEAD)
+          # Plugins whose own folder changed: these need a version bump.
+          own=$(echo "$files" | grep '^plugins/' | cut -d/ -f1-2 | sort -u || true)
+          # A change to the SDK, the tools or the toolchain rebuilds them all.
+          if echo "$files" | grep -qE '^(sdk|tools)/|^rust-toolchain.toml$'; then
+            build=$(ls -d plugins/*/ | sed 's#/$##')
+          else
+            build="$own"
+          fi
+          keep() { for d in $1; do [ -f "$d/manifest.json" ] && echo "$d"; done; }
+          echo "own=$(keep "$own" | xargs)" >> "$GITHUB_OUTPUT"
+          echo "build=$(keep "$build" | xargs)" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Rust toolchain
+        if: steps.changed.outputs.build != ''
+        run: rustup toolchain install
+
+      - name: Fetch the published index
+        run: curl -fsSL "$REGISTRY_URL" -o previous.json || echo '{"schema":1,"plugins":[]}' > previous.json
+
+      - name: Registry rules (layout, store.json, version bump)
+        if: steps.changed.outputs.own != ''
+        run: python3 tools/registry.py validate --previous previous.json ${{ steps.changed.outputs.own }}
+
+      - name: Build from source
+        if: steps.changed.outputs.build != ''
+        run: |
+          for d in ${{ steps.changed.outputs.build }}; do
+            python3 tools/registry.py build "$d" --out dist
+          done
+
+      - name: hnotes install check
+        if: steps.changed.outputs.build != ''
+        run: |
+          docker pull -q "$HNOTES_IMAGE"
+          mkdir -p dist/reports
+          status=0
+          for z in dist/*.zip; do
+            name=$(basename "$z" .zip); id=${name%-*}
+            run() { docker run --rm -v "$PWD/dist:/dist:ro" "$HNOTES_IMAGE" hnotes-backend check-plugin "/dist/$name.zip" "$@"; }
+            run --json > "dist/reports/$id.json" || status=1
+            run > "dist/reports/$id.txt" || true
+          done
+          exit $status
+
+      - name: min_host against what each plugin uses
+        if: steps.changed.outputs.build != ''
+        run: python3 tools/registry.py validate --reports dist/reports ${{ steps.changed.outputs.build }}
+
+      - name: Report for the reviewer
+        if: always() && steps.changed.outputs.build != ''
+        run: |
+          {
+            echo "## Plugin check"
+            for t in dist/reports/*.txt; do
+              id=$(basename "$t" .txt)
+              echo "### $id"
+              echo '```'
+              cat "$t"
+              echo '```'
+              for e in dist/"$id"-*.json; do
+                [ -f "$e" ] && python3 -c "import json,sys;e=json.load(open(sys.argv[1]));print(f\"zip: {e['file']}  sha256: {e['sha256']}\")" "$e"
+              done
+            done
+            echo
+            echo "Rebuild locally with \`python3 tools/registry.py build plugins/<id> --out dist\`: the sha256 must match."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.changed.outputs.build != ''
+        with:
+          name: plugins
+          path: dist/

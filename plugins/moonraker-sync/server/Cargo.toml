@@ -1,0 +1,24 @@
+# Standalone — keeps `cargo build` here from accidentally being absorbed
+# into the parent hnotes-backend workspace lookup.
+[workspace]
+
+[package]
+name = "moonraker-sync-plugin"
+version = "3.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hnotes-plugin = { path = "../../../sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+opt-level = "z"
+codegen-units = 1
+panic = "abort"
+strip = true

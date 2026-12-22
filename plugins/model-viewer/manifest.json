@@ -1,0 +1,15 @@
+{
+  "id": "model-viewer",
+  "name": "3D model viewer",
+  "version": "1.2.0",
+  "description": "Shows STL and 3MF files from the workspace in 3D: open one from the file tree, or put it in a `model` code block. Drag to turn, wheel or pinch to zoom, with its size in mm.",
+  "permissions": ["read_files"],
+  "server": { "wasm": "server/index.wasm", "interface": 1, "endpoints": ["file", "insert"] },
+  "client": {
+    "slash_commands": [
+      { "id": "insert-model", "label": "Insert 3D model", "description": "Add a block showing an .stl or .3mf file", "icon": "🧊", "endpoint": "insert" }
+    ],
+    "fences": [{ "language": "model", "view": "views/model.html" }],
+    "viewers": [{ "extensions": ["stl", "3mf"], "view": "views/model.html", "label": "3D model" }]
+  }
+}

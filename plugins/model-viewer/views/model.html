@@ -1,0 +1,1124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D model</title>
+<style>
+  :root {
+    --mv-bg: transparent;
+    --mv-text: var(--color-text-primary, #1f2328);
+    --mv-muted: var(--color-text-secondary, #6e7781);
+    --mv-border: var(--color-border-primary, rgba(127, 127, 127, 0.35));
+    --mv-danger: var(--color-danger, #cf222e);
+    --mv-warning: var(--color-warning, #9a6700);
+  }
+  html, body { margin: 0; padding: 0; background: var(--mv-bg); color: var(--mv-text); font: 13px/1.4 var(--font-sans, system-ui, sans-serif); }
+  .wrap { border: 1px solid var(--mv-border); border-radius: 8px; overflow: hidden; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--mv-border); }
+  #path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #stats { color: var(--mv-muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
+  button { font: inherit; font-size: 12px; color: var(--mv-text); background: transparent; border: 1px solid var(--mv-border); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+  button:hover { border-color: var(--mv-muted); }
+  #view { position: relative; height: 360px; }
+  #view.failed { height: auto !important; min-height: 64px; }
+  #view.failed #error { position: static; padding: 20px 12px; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
+  canvas:active { cursor: grabbing; }
+  #status, #error, #hint { position: absolute; left: 0; right: 0; text-align: center; padding: 12px; }
+  #status { top: 40%; color: var(--mv-muted); }
+  #error { top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; color: var(--mv-danger); white-space: pre-wrap; }
+  #reset[hidden], #error[hidden], #status[hidden], #hint[hidden], #warn[hidden], canvas[hidden] { display: none; }
+  #hint { bottom: 0; padding: 6px; font-size: 12px; color: var(--mv-muted); pointer-events: none; }
+  /* A file's page (opened from the file tree): fill the frame. */
+  html.file-view, html.file-view body { height: 100%; }
+  html.file-view .wrap { height: 100%; display: flex; flex-direction: column; border: none; border-radius: 0; }
+  html.file-view #view { flex: 1; min-height: 0; height: auto; }
+  html.file-view #path { display: none; }
+  #warn { padding: 4px 8px; font-size: 12px; color: var(--mv-warning); border-top: 1px solid var(--mv-border); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <span id="path"></span>
+    <span id="stats"></span>
+    <button id="reset" type="button" title="Back to the starting view (or double-click the model)">Reset</button>
+  </div>
+  <div id="view">
+    <canvas id="canvas" hidden tabindex="0" aria-label="3D model: drag to turn, right-drag or shift-drag to pan, wheel or pinch to zoom"></canvas>
+    <div id="status">Loading…</div>
+    <div id="error" hidden></div>
+    <div id="hint" hidden>Click the model first, then the wheel zooms</div>
+  </div>
+  <div id="warn" hidden></div>
+</div>
+<script>
+// Model parsing for the 3D model viewer: the block's text, STL (binary and
+// ASCII) and 3MF (a zip of XML). Plain JS with no dependencies, so the same
+// file runs in the view and in Node (tests/parse.test.js).
+//
+// Every parser returns { positions: Float32Array, triangles } where
+// positions holds 9 floats (three corners) per triangle, in millimetres.
+'use strict';
+
+const MAX_TRIANGLES = 5000000;
+
+class ModelError extends Error {}
+
+// ---------- the block ----------
+
+// First non-empty line: the path. Then optional `key: value` lines.
+function parseBlock(source) {
+  const lines = String(source || '').split(/\r?\n/);
+  const out = { path: '', color: null, height: 360, up: 'z', warnings: [] };
+  let seenPath = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (!seenPath) {
+      out.path = line;
+      seenPath = true;
+      continue;
+    }
+    const m = /^([A-Za-z_-]+)\s*[:=]\s*(.*)$/.exec(line);
+    if (!m) {
+      out.warnings.push(`ignored line "${line}" (options look like "color: #4a90d9")`);
+      continue;
+    }
+    const key = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (key === 'color' || key === 'colour') {
+      const c = parseColor(val);
+      if (c) out.color = c;
+      else out.warnings.push(`color "${val}" isn't a hex colour like #4a90d9`);
+    } else if (key === 'height') {
+      const n = parseInt(val, 10);
+      if (Number.isFinite(n)) out.height = Math.max(150, Math.min(1200, n));
+      else out.warnings.push(`height "${val}" isn't a number of pixels`);
+    } else if (key === 'up') {
+      const v = val.toLowerCase();
+      if (v === 'y' || v === 'z') out.up = v;
+      else out.warnings.push(`up must be z or y, not "${val}"`);
+    } else {
+      out.warnings.push(`unknown option "${key}" (known: color, height, up)`);
+    }
+  }
+  return out;
+}
+
+// "#rgb" or "#rrggbb" (the # is optional) -> [r, g, b] in 0..1.
+function parseColor(s) {
+  let h = String(s).trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(h)) h = h.replace(/./g, (c) => c + c);
+  if (!/^[0-9a-f]{6}$/i.test(h)) return null;
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+}
+
+// ---------- a growable Float32Array ----------
+
+class Floats {
+  constructor(n) {
+    this.a = new Float32Array(Math.max(16, n | 0));
+    this.n = 0;
+  }
+  reserve(k) {
+    if (this.n + k <= this.a.length) return;
+    let cap = this.a.length * 2;
+    while (cap < this.n + k) cap *= 2;
+    const b = new Float32Array(cap);
+    b.set(this.a.subarray(0, this.n));
+    this.a = b;
+  }
+  push3(x, y, z) {
+    this.reserve(3);
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+    this.a[this.n++] = z;
+  }
+  done() {
+    return this.a.slice(0, this.n);
+  }
+}
+
+class Uints {
+  constructor() {
+    this.a = new Uint32Array(64);
+    this.n = 0;
+  }
+  push3(x, y, z) {
+    if (this.n + 3 > this.a.length) {
+      const b = new Uint32Array(this.a.length * 2);
+      b.set(this.a);
+      this.a = b;
+    }
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+    this.a[this.n++] = z;
+  }
+}
+
+function checkCount(n) {
+  if (n > MAX_TRIANGLES) {
+    throw new ModelError(`The model has ${n.toLocaleString('en')} triangles; the viewer shows at most ${MAX_TRIANGLES.toLocaleString('en')}.`);
+  }
+}
+
+// ---------- STL ----------
+
+function isBinaryStl(bytes) {
+  if (bytes.length < 84) return false;
+  const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+  if (84 + 50 * n === bytes.length) return true;
+  const head = String.fromCharCode(...bytes.subarray(0, Math.min(bytes.length, 512)));
+  if (/^\s*solid/i.test(head) && /facet|endsolid/i.test(head)) return false;
+  return bytes.length > 84 && (bytes.length - 84) % 50 === 0;
+}
+
+function parseStl(bytes) {
+  return isBinaryStl(bytes) ? parseBinaryStl(bytes) : parseAsciiStl(bytes);
+}
+
+function parseBinaryStl(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // Trust the records that are there over a wrong header count.
+  const n = Math.floor((bytes.length - 84) / 50);
+  if (n <= 0) throw new ModelError('The STL file has no triangles.');
+  checkCount(n);
+  const pos = new Float32Array(n * 9);
+  for (let t = 0; t < n; t++) {
+    const base = 84 + t * 50 + 12; // skip the stored normal
+    for (let k = 0; k < 9; k++) pos[t * 9 + k] = dv.getFloat32(base + k * 4, true);
+  }
+  return { positions: pos, triangles: n };
+}
+
+function parseAsciiStl(bytes) {
+  const text = new TextDecoder('latin1').decode(bytes);
+  if (!/^\s*solid/i.test(text)) throw new ModelError('This is not an STL file.');
+  const re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
+  const f = new Floats(Math.min(text.length / 10, 1 << 20));
+  let m;
+  while ((m = re.exec(text))) f.push3(+m[1], +m[2], +m[3]);
+  const n = Math.floor(f.n / 9);
+  if (n === 0) throw new ModelError('The STL file has no triangles.');
+  checkCount(n);
+  return { positions: f.a.slice(0, n * 9), triangles: n };
+}
+
+// ---------- ZIP ----------
+
+function readZip(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new ModelError('The 3MF file is not a valid zip (damaged or cut short).');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const entries = new Map();
+  const dec = new TextDecoder();
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > bytes.length || dv.getUint32(p, true) !== 0x02014b50) {
+      throw new ModelError('The 3MF file has a damaged zip directory.');
+    }
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const size = dv.getUint32(p + 24, true);
+    const nlen = dv.getUint16(p + 28, true);
+    const elen = dv.getUint16(p + 30, true);
+    const clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = dec.decode(bytes.subarray(p + 46, p + 46 + nlen));
+    entries.set(name.replace(/^\//, '').toLowerCase(), { name, method, csize, size, local });
+    p += 46 + nlen + elen + clen;
+  }
+  return {
+    has(name) {
+      return entries.has(name.replace(/^\//, '').toLowerCase());
+    },
+    names() {
+      return [...entries.values()].map((e) => e.name);
+    },
+    async read(name) {
+      const e = entries.get(name.replace(/^\//, '').toLowerCase());
+      if (!e) throw new ModelError(`The 3MF file has no part "${name}".`);
+      if (e.csize === 0xffffffff || e.size === 0xffffffff) throw new ModelError('ZIP64 3MF files are not supported.');
+      if (dv.getUint32(e.local, true) !== 0x04034b50) throw new ModelError('The 3MF file has a damaged zip entry.');
+      const start = e.local + 30 + dv.getUint16(e.local + 26, true) + dv.getUint16(e.local + 28, true);
+      const data = bytes.subarray(start, start + e.csize);
+      if (e.method === 0) return data;
+      if (e.method !== 8) throw new ModelError(`The 3MF file uses an unsupported compression (method ${e.method}).`);
+      return inflate(data, e.size);
+    },
+  };
+}
+
+// Native DecompressionStream when the browser has it, else the JS inflate.
+async function inflate(data, size) {
+  if (typeof DecompressionStream === 'function') {
+    try {
+      const ds = new DecompressionStream('deflate-raw');
+      const stream = new Blob([data]).stream().pipeThrough(ds);
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch (e) {
+      // fall through to the JS version
+    }
+  }
+  return inflateRaw(data, size);
+}
+
+// ---------- inflate (RFC 1951), table-driven ----------
+
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+// A lookup table indexed by the next `bits` input bits (LSB first):
+// entry = symbol << 4 | code length.
+function buildTable(lengths) {
+  let max = 0;
+  for (const l of lengths) if (l > max) max = l;
+  if (max === 0) return { bits: 1, table: new Uint32Array(2) };
+  const count = new Uint16Array(16);
+  for (const l of lengths) count[l]++;
+  count[0] = 0;
+  const next = new Uint16Array(16);
+  let code = 0;
+  for (let b = 1; b <= 15; b++) {
+    code = (code + count[b - 1]) << 1;
+    next[b] = code;
+  }
+  const table = new Uint32Array(1 << max);
+  for (let sym = 0; sym < lengths.length; sym++) {
+    const len = lengths[sym];
+    if (!len) continue;
+    let c = next[len]++;
+    let r = 0;
+    for (let i = 0; i < len; i++) {
+      r = (r << 1) | (c & 1);
+      c >>= 1;
+    }
+    for (let k = r; k < table.length; k += 1 << len) table[k] = (sym << 4) | len;
+  }
+  return { bits: max, table };
+}
+
+let FIXED = null;
+function fixedTables() {
+  if (!FIXED) {
+    const l = new Uint8Array(288);
+    l.fill(8, 0, 144);
+    l.fill(9, 144, 256);
+    l.fill(7, 256, 280);
+    l.fill(8, 280, 288);
+    FIXED = { lit: buildTable(l), dist: buildTable(new Uint8Array(30).fill(5)) };
+  }
+  return FIXED;
+}
+
+function inflateRaw(src, sizeHint) {
+  let out = new Uint8Array(Math.max(1024, sizeHint || src.length * 4));
+  let op = 0;
+  let pos = 0;
+  let bitbuf = 0;
+  let bitcnt = 0;
+  const need = (n) => {
+    while (bitcnt < n) {
+      // Past the end, feed zeros; a real overrun is caught below.
+      bitbuf |= (pos < src.length ? src[pos] : 0) << bitcnt;
+      pos++;
+      bitcnt += 8;
+    }
+  };
+  const bits = (n) => {
+    need(n);
+    const v = bitbuf & ((1 << n) - 1);
+    bitbuf >>>= n;
+    bitcnt -= n;
+    return v;
+  };
+  const decode = (t) => {
+    need(t.bits);
+    const e = t.table[bitbuf & ((1 << t.bits) - 1)];
+    const len = e & 15;
+    if (!len) throw new ModelError('The 3MF file has damaged compressed data.');
+    bitbuf >>>= len;
+    bitcnt -= len;
+    return e >> 4;
+  };
+  const grow = (k) => {
+    if (op + k <= out.length) return;
+    let cap = out.length * 2;
+    while (cap < op + k) cap *= 2;
+    const b = new Uint8Array(cap);
+    b.set(out.subarray(0, op));
+    out = b;
+  };
+  let last = 0;
+  while (!last) {
+    last = bits(1);
+    const type = bits(2);
+    if (type === 0) {
+      // To a byte boundary: drop the partial byte, give back whole bytes
+      // already pulled into the bit buffer.
+      pos -= bitcnt >> 3;
+      bitbuf = 0;
+      bitcnt = 0;
+      if (pos + 4 > src.length) throw new ModelError('The 3MF file has damaged compressed data.');
+      const len = src[pos] | (src[pos + 1] << 8);
+      pos += 4;
+      if (pos + len > src.length) throw new ModelError('The 3MF file has damaged compressed data.');
+      grow(len);
+      out.set(src.subarray(pos, pos + len), op);
+      op += len;
+      pos += len;
+      continue;
+    }
+    let lit;
+    let dist;
+    if (type === 1) {
+      ({ lit, dist } = fixedTables());
+    } else if (type === 2) {
+      const hlit = bits(5) + 257;
+      const hdist = bits(5) + 1;
+      const hclen = bits(4) + 4;
+      const cl = new Uint8Array(19);
+      for (let i = 0; i < hclen; i++) cl[CL_ORDER[i]] = bits(3);
+      const clt = buildTable(cl);
+      const lens = new Uint8Array(hlit + hdist);
+      for (let i = 0; i < hlit + hdist; ) {
+        const s = decode(clt);
+        if (s < 16) lens[i++] = s;
+        else {
+          let rep;
+          let val = 0;
+          if (s === 16) {
+            if (i === 0) throw new ModelError('The 3MF file has damaged compressed data.');
+            val = lens[i - 1];
+            rep = 3 + bits(2);
+          } else if (s === 17) rep = 3 + bits(3);
+          else rep = 11 + bits(7);
+          if (i + rep > lens.length) throw new ModelError('The 3MF file has damaged compressed data.');
+          lens.fill(val, i, i + rep);
+          i += rep;
+        }
+      }
+      lit = buildTable(lens.subarray(0, hlit));
+      dist = buildTable(lens.subarray(hlit));
+    } else {
+      throw new ModelError('The 3MF file has damaged compressed data.');
+    }
+    for (;;) {
+      const s = decode(lit);
+      if (s < 256) {
+        if (op >= out.length) grow(1);
+        out[op++] = s;
+      } else if (s === 256) {
+        break;
+      } else {
+        const li = s - 257;
+        if (li >= 29) throw new ModelError('The 3MF file has damaged compressed data.');
+        const len = LEN_BASE[li] + bits(LEN_EXTRA[li]);
+        const di = decode(dist);
+        if (di >= 30) throw new ModelError('The 3MF file has damaged compressed data.');
+        const d = DIST_BASE[di] + bits(DIST_EXTRA[di]);
+        if (d > op) throw new ModelError('The 3MF file has damaged compressed data.');
+        grow(len);
+        for (let k = 0; k < len; k++, op++) out[op] = out[op - d];
+      }
+    }
+  }
+  if (pos - (bitcnt >> 3) > src.length) throw new ModelError('The 3MF file has damaged compressed data (cut short).');
+  return out.subarray(0, op);
+}
+
+// ---------- 3MF ----------
+
+const UNIT_MM = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+function attr(attrs, name) {
+  // `name` may carry any namespace prefix: path matches p:path.
+  const re = new RegExp(`(?:^|\\s)(?:[\\w.-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const m = re.exec(attrs);
+  return m ? (m[1] !== undefined ? m[1] : m[2]) : null;
+}
+
+// 3MF transforms: 12 numbers, row-vector convention (p' = p * M).
+function parseTransform(s) {
+  if (!s) return IDENTITY;
+  const v = s.trim().split(/\s+/).map(Number);
+  if (v.length !== 12 || v.some((x) => !Number.isFinite(x))) return IDENTITY;
+  return v;
+}
+
+// a then b.
+function compose(a, b) {
+  const r = new Array(12);
+  for (let i = 0; i < 4; i++) {
+    const x = a[i * 3];
+    const y = a[i * 3 + 1];
+    const z = a[i * 3 + 2];
+    const w = i === 3 ? 1 : 0;
+    for (let j = 0; j < 3; j++) r[i * 3 + j] = x * b[j] + y * b[3 + j] + z * b[6 + j] + w * b[9 + j];
+  }
+  return r;
+}
+
+const TAG_RE = /<(\/?)(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+const VX = /(?:^|\s)x\s*=\s*["']([^"']*)/;
+const VY = /(?:^|\s)y\s*=\s*["']([^"']*)/;
+const VZ = /(?:^|\s)z\s*=\s*["']([^"']*)/;
+const T1 = /(?:^|\s)v1\s*=\s*["']([^"']*)/;
+const T2 = /(?:^|\s)v2\s*=\s*["']([^"']*)/;
+const T3 = /(?:^|\s)v3\s*=\s*["']([^"']*)/;
+
+// One .model part -> { unit, objects: Map(id -> object), build: [items] }.
+function parseModelXml(text) {
+  const objects = new Map();
+  const build = [];
+  let unit = 'millimeter';
+  let obj = null;
+  let inBuild = false;
+  TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = TAG_RE.exec(text))) {
+    const close = m[1] === '/';
+    const name = m[2];
+    const a = m[3];
+    if (name === 'vertex' && obj) {
+      const vx = VX.exec(a);
+      const vy = VY.exec(a);
+      const vz = VZ.exec(a);
+      obj.verts.push3(vx ? +vx[1] : 0, vy ? +vy[1] : 0, vz ? +vz[1] : 0);
+    } else if (name === 'triangle' && obj) {
+      const a1 = T1.exec(a);
+      const a2 = T2.exec(a);
+      const a3 = T3.exec(a);
+      if (a1 && a2 && a3) obj.tris.push3(+a1[1], +a2[1], +a3[1]);
+    } else if (name === 'component' && obj && !close) {
+      obj.components.push({ id: attr(a, 'objectid'), path: attr(a, 'path'), transform: parseTransform(attr(a, 'transform')) });
+    } else if (name === 'object') {
+      if (close) obj = null;
+      else {
+        obj = { id: attr(a, 'id'), type: (attr(a, 'type') || 'model').toLowerCase(), verts: new Floats(1024), tris: new Uints(), components: [] };
+        objects.set(obj.id, obj);
+        if (/\/\s*$/.test(a)) obj = null; // <object … />
+      }
+    } else if (name === 'build') {
+      inBuild = !close && !/\/\s*$/.test(a);
+    } else if (name === 'item' && inBuild && !close) {
+      build.push({ id: attr(a, 'objectid'), path: attr(a, 'path'), transform: parseTransform(attr(a, 'transform')), printable: attr(a, 'printable') });
+    } else if (name === 'model' && !close) {
+      unit = (attr(a, 'unit') || 'millimeter').toLowerCase();
+    }
+  }
+  return { unit, objects, build };
+}
+
+async function parse3mf(bytes) {
+  const zip = readZip(bytes);
+  const dec = new TextDecoder();
+  let root = null;
+  if (zip.has('_rels/.rels')) {
+    const rels = dec.decode(await zip.read('_rels/.rels'));
+    const re = /<(?:\w+:)?Relationship\s((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+    let m;
+    while ((m = re.exec(rels))) {
+      const type = attr(m[1], 'Type') || '';
+      if (/\/3dmodel$/i.test(type)) root = (attr(m[1], 'Target') || '').replace(/^\//, '');
+    }
+  }
+  if (!root || !zip.has(root)) root = zip.has('3D/3dmodel.model') ? '3D/3dmodel.model' : zip.names().find((n) => /\.model$/i.test(n));
+  if (!root) throw new ModelError('The 3MF file has no 3D model part (3D/3dmodel.model).');
+
+  const parts = new Map();
+  const part = async (path) => {
+    const key = path.replace(/^\//, '').toLowerCase();
+    if (!parts.has(key)) parts.set(key, parseModelXml(dec.decode(await zip.read(path))));
+    return parts.get(key);
+  };
+  const main = await part(root);
+  const scale = UNIT_MM[main.unit] || 1;
+
+  // Collect (mesh object, transform) pairs, following components into other
+  // parts (the production extension's p:path, as Bambu/Orca write them).
+  const out = [];
+  let total = 0;
+  const walk = async (partPath, id, transform, depth) => {
+    if (depth > 16) throw new ModelError('The 3MF file nests its components too deeply (or in a loop).');
+    const p = await part(partPath);
+    const o = p.objects.get(id);
+    if (!o) throw new ModelError(`The 3MF file names object ${id}, which isn't there.`);
+    if (o.type === 'other') return;
+    if (o.tris.n > 0) {
+      total += o.tris.n / 3;
+      checkCount(total);
+      out.push({ o, transform });
+    }
+    for (const c of o.components) {
+      await walk(c.path ? c.path.replace(/^\//, '') : partPath, c.id, compose(c.transform, transform), depth + 1);
+    }
+  };
+  if (main.build.length) {
+    for (const item of main.build) {
+      if (item.printable === '0') continue;
+      await walk(item.path ? item.path.replace(/^\//, '') : root, item.id, item.transform, 0);
+    }
+  } else {
+    for (const id of main.objects.keys()) await walk(root, id, IDENTITY, 0);
+  }
+  if (total === 0) throw new ModelError('The 3MF file has no triangles to show.');
+
+  const pos = new Float32Array(total * 9);
+  let w = 0;
+  for (const { o, transform: t } of out) {
+    const v = o.verts.a;
+    const nv = o.verts.n / 3;
+    const tr = o.tris.a;
+    for (let i = 0; i < o.tris.n; i++) {
+      const vi = tr[i];
+      if (vi >= nv) throw new ModelError(`The 3MF file has a triangle with a vertex number (${vi}) past the end of its vertex list.`);
+      const x = v[vi * 3];
+      const y = v[vi * 3 + 1];
+      const z = v[vi * 3 + 2];
+      pos[w++] = (x * t[0] + y * t[3] + z * t[6] + t[9]) * scale;
+      pos[w++] = (x * t[1] + y * t[4] + z * t[7] + t[10]) * scale;
+      pos[w++] = (x * t[2] + y * t[5] + z * t[8] + t[11]) * scale;
+    }
+  }
+  return { positions: pos, triangles: total };
+}
+
+// kind: what the server sniffed (stl-binary, stl-ascii, 3mf).
+async function parseModel(bytes, kind) {
+  if (kind === '3mf') return parse3mf(bytes);
+  return parseStl(bytes);
+}
+
+function bounds(pos) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const v = pos[i + k];
+      if (v < min[k]) min[k] = v;
+      if (v > max[k]) max[k] = v;
+    }
+  }
+  if (!Number.isFinite(min[0] + min[1] + min[2] + max[0] + max[1] + max[2])) {
+    throw new ModelError('The model has invalid coordinates (not numbers).');
+  }
+  return { min, max, size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]] };
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { parseBlock, parseColor, parseStl, parse3mf, parseModel, readZip, inflateRaw, bounds, compose, parseModelXml, ModelError, MAX_TRIANGLES };
+}
+
+// The `model` code block's view, and the page for an .stl/.3mf file opened
+// from the file tree (a file view): asks the plugin's server part for the
+// file in chunks, parses it (parse.js), draws it with WebGL.
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const DEFAULT_COLOR = [0.56, 0.64, 0.74];
+const PARALLEL = 4; // hnotes allows at most 4 view calls at once
+
+// ---------- talking to hnotes ----------
+
+let nextId = 1;
+const pending = new Map();
+function ask(msg) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    parent.postMessage({ hnotes: 1, id, ...msg }, '*');
+  });
+}
+const call = (data) => ask({ type: 'call', endpoint: 'file', data });
+
+window.addEventListener('message', (e) => {
+  const m = e.data;
+  if (!m || m.hnotes !== 1) return;
+  if (m.type === 'init') start(m.context || {});
+  else if (m.type === 'update') setSource(m.source);
+  else if (m.type === 'theme') applyTheme(m.theme); // not documented; harmless if never sent
+  else if (m.type === 'reply' && pending.has(m.id)) {
+    const p = pending.get(m.id);
+    pending.delete(m.id);
+    m.ok ? p.resolve(m.result) : p.reject(new Error(m.error || 'the call failed'));
+  }
+});
+
+let lastHeight = 0;
+let fileView = false; // opened as a file's page: fills the frame, no resize
+function sendHeight() {
+  if (fileView) return;
+  const h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+  if (h !== lastHeight) {
+    lastHeight = h;
+    parent.postMessage({ hnotes: 1, type: 'resize', height: h }, '*');
+  }
+}
+
+// ---------- theme ----------
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (typeof theme === 'string') {
+    root.style.cssText += ';' + theme;
+  } else if (theme && typeof theme === 'object') {
+    for (const [k, v] of Object.entries(theme)) {
+      if (typeof v === 'string' || typeof v === 'number') root.style.setProperty(k.startsWith('--') ? k : `--${k}`, String(v));
+    }
+  }
+  // hnotes sends `--color-surface-primary` (the note background) and
+  // `color-scheme`. Matching the scheme matters: a frame whose scheme differs
+  // from the page's gets an opaque white backdrop in Chromium.
+  const names = theme && typeof theme === 'object' ? Object.keys(theme) : [];
+  if (names.includes('--color-surface-primary')) root.style.setProperty('--mv-bg', 'var(--color-surface-primary)');
+  const scheme = theme && typeof theme === 'object' ? theme['color-scheme'] : null;
+  if (scheme === 'dark' || scheme === 'light') root.style.colorScheme = scheme;
+  draw();
+}
+
+// ---------- state ----------
+
+let block = null; // parseBlock() of the current source
+let notePath = null;
+let model = null; // { positions, triangles, bounds } as parsed (before `up`)
+let loadedPath = null;
+let loadToken = 0;
+
+function start(ctx) {
+  applyTheme(ctx.theme);
+  if (ctx.kind === 'file') {
+    // The file's page: the frame is the page's height. A leading `/` makes
+    // the path count from the workspace folder.
+    fileView = true;
+    document.documentElement.classList.add('file-view');
+    setSource(`/${String(ctx.path || '').replace(/^\/+/, '')}`);
+    return;
+  }
+  notePath = ctx.note_path || null;
+  setSource(ctx.source || '');
+}
+
+function setSource(source) {
+  const prev = block;
+  block = parseBlock(source);
+  $('view').style.height = fileView ? '' : `${block.height}px`;
+  $('warn').textContent = block.warnings.join(' · ');
+  $('warn').hidden = block.warnings.length === 0;
+  $('path').textContent = block.path || '(no file)';
+  if (!block.path) {
+    showError('Put the path of an .stl or .3mf file on the first line of the block.');
+  } else if (block.path !== loadedPath) {
+    load(block.path);
+  } else if (model && (!prev || prev.up !== block.up)) {
+    upload();
+  } else {
+    draw();
+  }
+  sendHeight();
+}
+
+function showError(msg) {
+  $('error').textContent = msg;
+  $('error').hidden = false;
+  $('view').classList.add('failed');
+  $('reset').hidden = true;
+  $('canvas').hidden = true;
+  $('status').hidden = true;
+  $('stats').textContent = '';
+  sendHeight();
+}
+
+function showStatus(msg) {
+  $('status').textContent = msg;
+  $('status').hidden = !msg;
+}
+
+const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
+
+// ---------- loading ----------
+
+function b64ToBytes(s, out, at) {
+  const bin = atob(s);
+  for (let i = 0; i < bin.length; i++) out[at + i] = bin.charCodeAt(i);
+  return bin.length;
+}
+
+async function fetchFile(path, token) {
+  const first = await call({ path, offset: 0 });
+  if (token !== loadToken) return null;
+  const { size, kind, fingerprint } = first;
+  const bytes = new Uint8Array(size);
+  let got = b64ToBytes(first.data, bytes, 0);
+  const step = first.length || got;
+  if (!step && size > 0) throw new Error('The plugin returned an empty chunk.');
+  const offsets = [];
+  for (let o = step; o < size; o += step) offsets.push(o);
+  let changed = false;
+  const worker = async () => {
+    while (offsets.length && token === loadToken && !changed) {
+      const offset = offsets.shift();
+      const r = await call({ path, offset });
+      if (r.fingerprint !== fingerprint || r.size !== size) {
+        changed = true;
+        return;
+      }
+      got += b64ToBytes(r.data, bytes, offset);
+      showStatus(`Loading ${mb(got)} of ${mb(size)}…`);
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  if (changed) return { changed: true };
+  return { bytes, kind, size };
+}
+
+async function load(path) {
+  const token = ++loadToken;
+  loadedPath = path;
+  model = null;
+  $('error').hidden = true;
+  $('view').classList.remove('failed');
+  $('stats').textContent = '';
+  showStatus('Loading…');
+  try {
+    let file = await fetchFile(path, token);
+    if (file && file.changed) file = await fetchFile(path, token); // edited mid-load: once more
+    if (!file || token !== loadToken) return;
+    if (file.changed) throw new Error('The file kept changing while loading; try again.');
+    showStatus(`Reading ${mb(file.size)} model…`);
+    await new Promise((r) => setTimeout(r, 0)); // let the status paint
+    const parsed = await parseModel(file.bytes, file.kind);
+    if (token !== loadToken) return;
+    model = parsed;
+    showStatus('');
+    if (!upload()) return;
+    $('canvas').hidden = false;
+    resetView();
+  } catch (e) {
+    if (token !== loadToken) return;
+    loadedPath = null; // let an edit retry
+    showError(e && e.message ? e.message : String(e));
+  }
+  sendHeight();
+}
+
+// ---------- WebGL ----------
+
+let gl = null;
+let prog = null;
+let buf = { pos: null, nrm: null, count: 0 };
+let fit = { center: [0, 0, 0], radius: 1 };
+const FOV = (35 * Math.PI) / 180;
+const cam = { yaw: 0, pitch: 0, dist: 1, target: [0, 0, 0] };
+
+const VS = `
+attribute vec3 aPos;
+attribute vec3 aNrm;
+uniform mat4 uView;
+uniform mat4 uProj;
+varying vec3 vNrm;
+void main() {
+  vNrm = mat3(uView) * aNrm;
+  gl_Position = uProj * uView * vec4(aPos, 1.0);
+}`;
+const FS = `
+precision mediump float;
+varying vec3 vNrm;
+uniform vec3 uColor;
+void main() {
+  vec3 n = normalize(vNrm);
+  if (!gl_FrontFacing) n = -n; // STL windings are often wrong: light both sides
+  vec3 key = normalize(vec3(0.35, 0.55, 0.75));
+  vec3 fill = normalize(vec3(-0.6, -0.2, 0.4));
+  float d = max(dot(n, key), 0.0) * 0.75 + max(dot(n, fill), 0.0) * 0.25;
+  float hemi = 0.5 + 0.5 * n.y;
+  float spec = pow(max(dot(n, normalize(key + vec3(0.0, 0.0, 1.0))), 0.0), 40.0) * 0.18;
+  gl_FragColor = vec4(uColor * (0.22 + 0.13 * hemi + d) + vec3(spec), 1.0);
+}`;
+
+function initGl() {
+  if (gl) return true;
+  const c = $('canvas');
+  gl = c.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: true }) || c.getContext('experimental-webgl');
+  if (!gl) {
+    showError('This browser can’t show 3D here (WebGL is off or unavailable).');
+    return false;
+  }
+  const sh = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  c.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    gl = null;
+    showError('The 3D view was reset by the browser (graphics memory); edit the block or reload to show it again.');
+    loadedPath = null;
+  });
+  return true;
+}
+
+// Build GPU buffers: positions centred on the model (float precision),
+// with one flat normal per triangle.
+function upload() {
+  if (!initGl()) return false;
+  const src = model.positions;
+  const n = model.triangles;
+  const yUp = block.up === 'y';
+  const pos = new Float32Array(n * 9);
+  for (let i = 0; i < src.length; i += 3) {
+    if (yUp) {
+      pos[i] = src[i];
+      pos[i + 1] = -src[i + 2];
+      pos[i + 2] = src[i + 1];
+    } else {
+      pos[i] = src[i];
+      pos[i + 1] = src[i + 1];
+      pos[i + 2] = src[i + 2];
+    }
+  }
+  const b = bounds(pos);
+  const center = [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2);
+  const nrm = new Int8Array(n * 12); // 4 bytes per vertex (aligned)
+  for (let t = 0; t < n; t++) {
+    const o = t * 9;
+    for (let k = 0; k < 9; k++) pos[o + k] -= center[k % 3];
+    const ux = pos[o + 3] - pos[o];
+    const uy = pos[o + 4] - pos[o + 1];
+    const uz = pos[o + 5] - pos[o + 2];
+    const vx = pos[o + 6] - pos[o];
+    const vy = pos[o + 7] - pos[o + 1];
+    const vz = pos[o + 8] - pos[o + 2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx = Math.round((nx / len) * 127);
+    ny = Math.round((ny / len) * 127);
+    nz = Math.round((nz / len) * 127);
+    for (let v = 0; v < 3; v++) {
+      const q = t * 12 + v * 4;
+      nrm[q] = nx;
+      nrm[q + 1] = ny;
+      nrm[q + 2] = nz;
+    }
+  }
+  if (buf.pos) gl.deleteBuffer(buf.pos);
+  if (buf.nrm) gl.deleteBuffer(buf.nrm);
+  buf.pos = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.pos);
+  gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  buf.nrm = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.nrm);
+  gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
+  buf.count = n * 3;
+  if (gl.getError() === gl.OUT_OF_MEMORY) {
+    showError('The model is too big for this device’s graphics memory.');
+    return false;
+  }
+  const s = b.size;
+  fit = { center: [0, 0, 0], radius: Math.max(Math.hypot(s[0], s[1], s[2]) / 2, 1e-6) };
+  const f = (v) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+  $('stats').textContent = `${n.toLocaleString()} triangles · ${f(s[0])} × ${f(s[1])} × ${f(s[2])} mm`;
+  $('error').hidden = true;
+  $('view').classList.remove('failed');
+  $('reset').hidden = false;
+  $('canvas').hidden = false;
+  draw();
+  return true;
+}
+
+function resetView() {
+  cam.yaw = (-55 * Math.PI) / 180;
+  cam.pitch = (25 * Math.PI) / 180;
+  cam.target = fit.center.slice();
+  cam.dist = fit.radius / Math.sin(FOV / 2) * 1.08;
+  draw();
+}
+
+// Column-major 4x4 helpers.
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
+  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+}
+function sub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+function cross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+function norm(a) {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+// Z is up in the model: the camera orbits around the Z axis.
+function cameraBasis() {
+  const cp = Math.cos(cam.pitch);
+  const dir = [cp * Math.cos(cam.yaw), cp * Math.sin(cam.yaw), Math.sin(cam.pitch)];
+  const eye = [0, 1, 2].map((k) => cam.target[k] + dir[k] * cam.dist);
+  const f = norm(sub(cam.target, eye));
+  const r = norm(cross(f, [0, 0, 1]));
+  const u = cross(r, f);
+  return { eye, f, r, u };
+}
+function viewMatrix() {
+  const { eye, f, r, u } = cameraBasis();
+  return [r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, eye), -dot(u, eye), dot(f, eye), 1];
+}
+
+let frame = 0;
+function draw() {
+  if (frame) return;
+  frame = requestAnimationFrame(render);
+}
+function render() {
+  frame = 0;
+  if (!gl || !buf.count || $('canvas').hidden) return;
+  const c = $('canvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(c.clientWidth * dpr));
+  const h = Math.max(1, Math.round(c.clientHeight * dpr));
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 0); // the page background shows through
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(prog);
+  const near = Math.max(cam.dist - fit.radius * 4, cam.dist * 0.01, fit.radius * 0.001);
+  const far = cam.dist + fit.radius * 4;
+  gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uProj'), false, perspective(FOV, w / h, near, far));
+  gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uView'), false, viewMatrix());
+  gl.uniform3fv(gl.getUniformLocation(prog, 'uColor'), block.color || DEFAULT_COLOR);
+  const aPos = gl.getAttribLocation(prog, 'aPos');
+  const aNrm = gl.getAttribLocation(prog, 'aNrm');
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.pos);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.nrm);
+  gl.enableVertexAttribArray(aNrm);
+  gl.vertexAttribPointer(aNrm, 3, gl.BYTE, true, 4, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, buf.count);
+}
+
+// ---------- interaction ----------
+
+const pointers = new Map();
+let pinch = null;
+let wheelArmed = false;
+
+function setupInput() {
+  const c = $('canvas');
+  c.addEventListener('contextmenu', (e) => e.preventDefault());
+  c.addEventListener('pointerdown', (e) => {
+    c.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
+    wheelArmed = true;
+    $('hint').hidden = true;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    }
+  });
+  const end = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+  };
+  c.addEventListener('pointerup', end);
+  c.addEventListener('pointercancel', end);
+  c.addEventListener('pointermove', (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (pointers.size === 2 && pinch) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      if (d > 0 && pinch.d > 0) zoom(pinch.d / d);
+      pan(mx - pinch.mx, my - pinch.my);
+      pinch = { d, mx, my };
+    } else if (pointers.size === 1) {
+      if (p.button === 2 || p.button === 1 || p.shift || e.shiftKey) pan(dx, dy);
+      else orbit(dx, dy);
+    }
+    draw();
+  });
+  c.addEventListener(
+    'wheel',
+    (e) => {
+      // Only after the person has touched the model, so scrolling the note
+      // past the block isn't caught. A file's page has nothing to scroll.
+      if (!wheelArmed && !fileView) {
+        $('hint').hidden = false;
+        return;
+      }
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+      zoom(Math.exp(e.deltaY * k * 0.0015));
+      draw();
+    },
+    { passive: false },
+  );
+  c.addEventListener('pointerleave', () => {
+    if (!pointers.size) wheelArmed = false;
+  });
+  c.addEventListener('dblclick', resetView);
+  $('reset').addEventListener('click', resetView);
+  new ResizeObserver(() => {
+    draw();
+    sendHeight();
+  }).observe(document.body);
+}
+
+function orbit(dx, dy) {
+  cam.yaw -= dx * 0.008;
+  cam.pitch = Math.max(-1.55, Math.min(1.55, cam.pitch + dy * 0.008));
+}
+
+function pan(dx, dy) {
+  const { r, u } = cameraBasis();
+  const h = $('canvas').clientHeight || 1;
+  const s = (2 * cam.dist * Math.tan(FOV / 2)) / h;
+  for (let k = 0; k < 3; k++) cam.target[k] += (-dx * r[k] + dy * u[k]) * s;
+}
+
+function zoom(f) {
+  cam.dist = Math.max(fit.radius * 0.05, Math.min(fit.radius * 50, cam.dist * f));
+}
+
+setupInput();
+parent.postMessage({ hnotes: 1, type: 'ready' }, '*');
+
+</script>
+</body>
+</html>
