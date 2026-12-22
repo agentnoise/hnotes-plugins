@@ -3,9 +3,11 @@
 # submitted source, which is untrusted until reviewed.
 name: Check submission
 
+# No `paths` filter: merging requires this check, and a filtered-out run never
+# reports, which would block the pull request. With nothing to build, the build
+# steps are skipped and it passes in seconds.
 on:
   pull_request:
-    paths: ["plugins/**", "sdk/**", "tools/**", "rust-toolchain.toml"]
 
 permissions:
   contents: read

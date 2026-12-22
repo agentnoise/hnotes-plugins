@@ -62,7 +62,7 @@ podman run --rm -v "$PWD/dist:/dist:ro" ghcr.io/agentnoise/hnotes-backend:latest
 
 ## What happens to a pull request
 
-1. **Checks** (`.github/workflows/check.yml`), with no secrets and a read-only token: the registry rules, a build from source, hnotes' install check, and a report in the run's summary (permissions, host functions used, warnings, the zip's sha256). The built zip is attached to the run.
+1. **Checks** (`.github/workflows/check.yml`), with no secrets and a read-only token: the registry rules, a build from source, hnotes' install check, and a report in the run's summary (permissions, host functions used, warnings, the zip's sha256). The built zip is attached to the run. A pull request that changes no plugin, SDK or tool has nothing to build and passes straight away.
 2. **Review** by a maintainer, following [REVIEWING.md](REVIEWING.md). Merging needs their approval.
 3. **Publish** (`.github/workflows/publish.yml`) after the merge: every plugin version not yet in the index is built again (the same bytes), attached to a GitHub release `<id>-v<version>`, added to `registry.json`, which is signed and deployed to GitHub Pages.
 
