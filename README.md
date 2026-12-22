@@ -1,6 +1,6 @@
 # hnotes plugins
 
-The plugin store for [hnotes](https://github.com/agentnoise/hNotes). Every plugin here is built from the source in this repository, checked, reviewed by a person, and published in a signed index that hnotes reads in Settings → Plugins → Store.
+The plugin store for hnotes, a self-hosted markdown notes app. Every plugin here is built from the source in this repository, checked, reviewed by a person, and published in a signed index that hnotes reads in Settings → Plugins → Store.
 
 Plugins run in hnotes' sandbox whatever their source: a plugin can only do what its permissions allow, and its pages can't reach the network. The store adds two things on top: someone has read the code, and the file you install is exactly the one built from that code.
 
@@ -10,7 +10,7 @@ Open a pull request that adds `plugins/<id>/`, where `<id>` is the plugin's mani
 
 ```
 plugins/<id>/
-  manifest.json      the plugin manifest (see the plugin guide)
+  manifest.json      the plugin manifest (see plugin_guide.md)
   store.json         store details, below
   README.md          the plugin's store page: what it does, how to set it up, why it needs each permission
   LICENSE            recommended
@@ -45,7 +45,7 @@ Rules the check enforces:
 - Views are committed files: there is no build step for them. If yours are generated (from TypeScript, say), commit the output and its source in `views/`.
 - No other files at the top of the folder; the folder stays under 5 MiB and the zip under 32 MiB.
 
-Writing a plugin is covered by the plugin guide (`documentation/plugin_guide.md` in hnotes) and the SDK in `sdk/`. Server parts are written in Rust for now, as that's what the build supports.
+Writing a plugin is covered by the [plugin guide](plugin_guide.md) and the SDK in `sdk/`. Server parts are written in Rust for now, as that's what the build supports.
 
 ### Check it before you open the pull request
 
@@ -75,6 +75,8 @@ The first five versions (calendar 1.0.0, cutlist 1.0.0, feeds 1.0.0, model-viewe
 hnotes fetches `https://agentnoise.github.io/hnotes-plugins/registry.json` and `registry.json.sig`, and verifies the signature against the public key it trusts (`registry_public_key` in its config; the key is in [registry-public-key.txt](registry-public-key.txt)). An index that fails the check lists nothing. When you install a plugin, hnotes downloads its zip, checks its sha256 against the signed index and its `min_host` against its own version, then installs it like any other plugin.
 
 ## Maintainers
+
+`plugin_guide.md` and `sdk/` are copies: their main copies live with hnotes, because they change with its plugin interface. Fixes are welcome here as pull requests, and a maintainer carries them over.
 
 `tools/registry.py` does everything the workflows do; run it with `-h` for the commands.
 
