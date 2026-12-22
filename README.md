@@ -66,7 +66,9 @@ podman run --rm -v "$PWD/dist:/dist:ro" ghcr.io/agentnoise/hnotes-backend:latest
 2. **Review** by a maintainer, following [REVIEWING.md](REVIEWING.md). Merging needs their approval.
 3. **Publish** (`.github/workflows/publish.yml`) after the merge: every plugin version not yet in the index is built again (the same bytes), attached to a GitHub release `<id>-v<version>`, added to `registry.json`, which is signed and deployed to GitHub Pages.
 
-The build is reproducible: building the same source gives the same zip, byte for byte, on any machine. Anyone can rebuild a plugin and compare its sha256 with the index.
+The build is reproducible: building the same source gives the same zip, byte for byte, on any machine. Anyone can rebuild a plugin and compare its sha256 with the index. The files in the zip are stored uncompressed, because compressed bytes depend on the zlib version.
+
+The first five versions (calendar 1.0.0, cutlist 1.0.0, feeds 1.0.0, model-viewer 1.2.0, moonraker-sync 3.0.0) were published compressed, so a rebuild of those has a different sha256: compare the files inside the zip instead.
 
 ## How hnotes uses the index
 

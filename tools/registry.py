@@ -314,14 +314,18 @@ def build_wasm(d, target_dir):
 
 
 def write_zip(out, entries):
-    """entries: [(name, bytes)]. Same input, same bytes."""
+    """entries: [(name, bytes)]. Same input, same bytes.
+
+    Stored, not compressed: zlib and zlib-ng compress the same input to
+    different bytes, so a compressed zip would depend on the machine.
+    """
     with zipfile.ZipFile(out, "w") as z:
         for name, data in entries:
             info = zipfile.ZipInfo(name, date_time=ZIP_DATE)
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o644 << 16
             info.create_system = 3
-            z.writestr(info, data, compresslevel=9)
+            z.writestr(info, data)
 
 
 def cmd_build(a):
