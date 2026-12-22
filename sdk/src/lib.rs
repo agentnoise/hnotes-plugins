@@ -1,9 +1,9 @@
 //! # hnotes-plugin
 //!
-//! Write [hnotes](https://github.com/agentnoise/hNotes) plugins in Rust.
+//! Write hnotes plugins in Rust.
 //! This crate wraps hnotes' host interface v1: no pointers, no buffers, no
-//! guessing sizes. Read the plugin author guide (`documentation/plugin_guide.md`
-//! in the hnotes repo) first; this page is the reference.
+//! guessing sizes. Read the plugin author guide (`plugin_guide.md` in
+//! <https://github.com/agentnoise/hnotes-plugins>) first; this page is the reference.
 //!
 //! ```ignore
 //! use hnotes_plugin::{json, Request, Response, Result};
